@@ -45,7 +45,8 @@ class TypeSafeAIAdapter extends AIAdapterBase {
       foreach ((array) ($result['models'] ?? []) as $model) {
         $id = is_array($model) ? (string) ($model['name'] ?? '') : '';
         if ($id !== '') {
-          $models[$id] = $id;
+          $version = $this->getResolvedVersion($id);
+          $models[$id] = $version !== '' && $version !== $id ? $id . ' (' . $version . ')' : $id;
         }
       }
     }
@@ -57,6 +58,58 @@ class TypeSafeAIAdapter extends AIAdapterBase {
 
     asort($models);
     return $this->models = $models;
+  }
+
+  /**
+   * Get the versioned model ID that an alias currently points to.
+   *
+   * The /models endpoint does not report this, but every decision response
+   * names the version that answered, so ask one minimal question and cache the
+   * result. Aliases move when TypeSafe AI promotes a release.
+   *
+   * @param string $model
+   *   Model ID or alias, such as jev-latest.
+   *
+   * @return string
+   *   Versioned model ID, or an empty string when it could not be determined.
+   */
+  protected function getResolvedVersion(string $model): string {
+    $cache_key = 'ai_provider_typesafeai:version:' . $model;
+    $cached = cache_get($cache_key);
+    if ($cached && $cached->expire > REQUEST_TIME) {
+      return (string) $cached->data;
+    }
+
+    $version = '';
+    try {
+      [$questions] = AIDecisionHelper::buildQuestions([
+        ['id' => 'version', 'type' => 'boolean', 'prompt' => 'Is this text empty?'],
+      ]);
+      [$state] = AIDecisionHelper::buildState('x', []);
+      $response = $this->makeRequest($this->getDecisionEndpoint(), [
+        'model' => $model,
+        'state' => $state,
+        'questions' => $questions,
+      ], [], 'POST', 5);
+      $version = is_string($response['model'] ?? NULL) ? $response['model'] : '';
+    }
+    catch (\Throwable $e) {
+      watchdog('ai_provider_typesafeai', 'Could not determine the version of TypeSafe AI model @model: @message', [
+        '@model' => $model,
+        '@message' => $e->getMessage(),
+      ], WATCHDOG_WARNING);
+    }
+
+    // Retry failures sooner; the model is still listed without its version.
+    cache_set($cache_key, $version, 'cache', REQUEST_TIME + ($version !== '' ? 21600 : 300));
+    return $version;
+  }
+
+  /**
+   * Get the decision endpoint URL.
+   */
+  protected function getDecisionEndpoint(): string {
+    return (string) (config_get('ai_provider_typesafeai.settings', 'endpoint') ?: $this->baseUrl . '/systemone');
   }
 
   /**
@@ -140,9 +193,8 @@ class TypeSafeAIAdapter extends AIAdapterBase {
         throw new \RuntimeException('No TypeSafe AI decision models are available.');
       }
     }
-    $config = config('ai_provider_typesafeai.settings');
-    $endpoint = (string) ($config->get('endpoint') ?: $this->baseUrl . '/systemone');
-    $timeout = (int) ($config->get('timeout') ?: 30);
+    $endpoint = $this->getDecisionEndpoint();
+    $timeout = (int) (config_get('ai_provider_typesafeai.settings', 'timeout') ?: 30);
 
     [$question_map, $meta] = AIDecisionHelper::buildQuestions($questions);
     [$state, $assets] = AIDecisionHelper::buildState($input, (array) ($context_extra['images'] ?? []));
