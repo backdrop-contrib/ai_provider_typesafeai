@@ -250,10 +250,12 @@ class TypeSafeAIAdapter extends AIAdapterBase {
       $score = (float) ($decisions[0]['probabilities']['true'] ?? 0.0);
 
       return [
-        'flagged' => $flagged,
-        'score' => $score,
-        'categories' => [
-          'offensive' => $flagged,
+        'results' => [
+          [
+            'flagged' => $flagged,
+            'categories' => ['offensive' => $flagged],
+            'category_scores' => ['offensive' => $score],
+          ],
         ],
       ];
     }
@@ -261,11 +263,8 @@ class TypeSafeAIAdapter extends AIAdapterBase {
       watchdog('ai_provider_typesafeai', 'TypeSafe AI moderation evaluation failed: @message', [
         '@message' => $e->getMessage(),
       ], WATCHDOG_WARNING);
-      return [
-        'flagged' => FALSE,
-        'score' => 0.0,
-        'categories' => [],
-      ];
+      // An unflagged result here would look like the text had passed.
+      throw $e;
     }
   }
 
